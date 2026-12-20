@@ -1,31 +1,3 @@
-# ============================================================
-# Build OrangeFox (fox_12.1 / Android 12.1 base) para sa
-# Samsung Galaxy A2 Core (a2corelte / SM-A260F / SM-A260G)
-#
-# Binago mula sa orihinal (Dec 20, 2026):
-#   1. Ayos ang lunch target detection - ang dati ay laging empty
-#      (ang COMMON_LUNCH_CHOICES value ay nasa susunod na linya, hindi
-#      nababasa ng grep) kaya pumapatak ang build na "-userdebug" at
-#      lumalabas ang "Trying dependencies-only mode on a non-existing
-#      device?" sa log. Ang tamang target ay twrp_a2corelte-eng
-#      (tingnan ang AndroidProducts.mk at README ng device tree).
-#   2. FOX_DRASTIC_SIZE_REDUCTION=1 ay inilipat pagkatapos ng
-#      `source build/envsetup.sh` - ayon sa OrangeFox wiki, ito dapat
-#      "after all other exports" (ang vendorsetup.sh ng tree ay
-#      nag-e-export ng sarili nitong FOX vars sa panahon ng source).
-#   3. May log capture na (tee) + tail ng mga error kapag pumalpak +
-#      upload ng build.log bilang artifact - dahil ang anonymous
-#      download ng job logs sa GitHub API ay naka-block na
-#      ("Must have admin rights to Repository"), kaya dito na sa
-#      workflow mismo ang diagnosis.
-#   4. Mas malawak na disk cleanup (45 GB+ ang kailangan ng fox_12.1,
-#      at nasa 60-70 GB lang ang libreng disk ng runner pagkatapos ng
-#      sync) - walang mawawala dahil hindi nito ginagamit ang mga
-#      tinatanggal na preinstalled tools.
-#   5. Verification pagkatapos ng sync para hindi umabot sa compile ang
-#      isang buong sync na kulang.
-# ============================================================
-
 name: Build OrangeFox (a2corelte)
 
 on:
@@ -41,15 +13,9 @@ jobs:
     steps:
       - name: Linisin ang disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                      /opt/hostedtoolcache /usr/share/swift \
-                      /usr/local/share/boost /usr/local/.ghcup \
-                      /etc/mysql /etc/php /usr/share/mysql /usr/share/postgresql* \
-                      /opt/monodoc /usr/share/miniconda || true
-          sudo docker image prune --force >/dev/null 2>&1 || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
-          echo "=== Libreng disk pagkatapos ng cleanup ==="
-          df -h /
+          df -h
 
       - name: I-install ang build packages
         run: |
@@ -75,10 +41,6 @@ jobs:
           git clone "https://${D2}/OrangeFox/sync.git"
           cd sync
           ./orangefox_sync.sh --branch 12.1 --path ~/fox
-          # Beripikasyon: huwag ituloy kung kulang ang sync
-          test -f "$HOME/fox/build/envsetup.sh" || { echo "SIRA ANG SYNC - walang build/envsetup.sh"; exit 1; }
-          echo "=== Sync OK ==="
-          df -h /
 
       - name: I-clone ang Device Tree at Kernel (a2corelte)
         run: |
@@ -87,54 +49,69 @@ jobs:
           git clone --depth=1 "https://${D3}/android_device_samsung_a2corelte.git" -b fox_12.1 device/samsung/a2corelte
           git clone --depth=1 "https://${D3}/android_kernel_samsung_exynos7870.git" -b twrp-12.1 kernel/samsung/exynos7870
 
-          # OPTIONAL (gawing aktibo kung sumobra pa rin sa 14 MiB ang ramdisk
-          # kahit may FOX_DRASTIC_SIZE_REDUCTION=1 - tanggalin ang logcat/logd,
-          # mga ~1-2 MiB sa ramdisk):
-          # sed -i 's/^TWRP_INCLUDE_LOGCAT := true/TWRP_INCLUDE_LOGCAT := false/' device/samsung/a2corelte/BoardConfig.mk
-          # sed -i 's/^TARGET_USES_LOGD := true/TARGET_USES_LOGD := false/' device/samsung/a2corelte/BoardConfig.mk
+          # Alisin ang duplicate standalone binaries at extra locales para bumaba nang ~2 MB pa ang ramdisk
+          cat << 'EOF' >> device/samsung/a2corelte/BoardConfig.mk
+
+          # Aggressive ramdisk reduction for Samsung 14 MiB sboot limit (14,680,064 bytes)
+          OF_USE_LZMA_COMPRESSION := true
+          BOARD_RAMDISK_USE_LZMA := true
+          FOX_DRASTIC_SIZE_REDUCTION := 1
+          FOX_DELETE_AROMAFM := 1
+          FOX_DELETE_INITD_ADDON := 1
+          FOX_DELETE_MAGISK_ADDON := 1
+          FOX_USE_BASH_SHELL := 0
+          FOX_USE_NANO_EDITOR := 0
+          FOX_USE_TAR_BINARY := 0
+          FOX_USE_SED_BINARY := 0
+          FOX_USE_XZ_UTILS := 0
+          FOX_USE_GREP_BINARY := 0
+          FOX_USE_LZ4_BINARY := 0
+          FOX_USE_ZSTD_BINARY := 0
+          OF_NO_ADDITIONAL_MIUI_PROPS_CHECK := 1
+          OF_DONT_PATCH_ENCRYPTED_DEVICE := 1
+          OF_NO_TREBLE_COMPATIBILITY_CHECK := 1
+          OF_SKIP_MULTIUSER_FOLDERS_BACKUP := 1
+          EOF
+
+          # Magdagdag ng extra cleanup sa OrangeFox ramdisk reducer kung umiiral ito para itira lang ang English language files
+          REDUCER=$(find vendor/recovery bootable/recovery -name "*reduce*ramdisk*" 2>/dev/null | head -n 1)
+          if [ -n "$REDUCER" ]; then
+            echo "Patching $REDUCER to strip non-English XMLs..."
+            sed -i '/exit 0/i find "$TARGET_RECOVERY_ROOT_OUT/twres/languages" -type f ! -name "en.xml" -delete 2>/dev/null || true' "$REDUCER"
+          fi
 
       - name: I-compile ang OrangeFox Recovery
         run: |
+          set +e
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=a2corelte
           export LC_ALL="C"
           export OF_USE_LZMA_COMPRESSION=1
+          export FOX_DRASTIC_SIZE_REDUCTION=1
           export FOX_DELETE_AROMAFM=1
+          export FOX_DELETE_INITD_ADDON=1
+          export FOX_DELETE_MAGISK_ADDON=1
+          export FOX_USE_BASH_SHELL=0
+          export FOX_USE_NANO_EDITOR=0
+          export FOX_USE_TAR_BINARY=0
+          export FOX_USE_SED_BINARY=0
+          export FOX_USE_XZ_UTILS=0
+          export FOX_USE_GREP_BINARY=0
+          export FOX_USE_LZ4_BINARY=0
+          export FOX_USE_ZSTD_BINARY=0
+
           cd ~/fox
           source build/envsetup.sh
-          # Ayon sa OrangeFox wiki: FOX_DRASTIC_SIZE_REDUCTION dapat pagkatapos
-          # ng lahat ng ibang exports (para paliitin ang image/ramdisk sa
-          # ilalim ng 14 MiB sboot limit ng exynos7870)
-          export FOX_DRASTIC_SIZE_REDUCTION=1
-
-          # Tamang lunch target: twrp_a2corelte-eng
-          # (COMMON_LUNCH_CHOICES sa AndroidProducts.mk at README ng tree)
-          echo "=== Mga lunch choices ng tree ==="
-          grep -A3 "COMMON_LUNCH_CHOICES" device/samsung/a2corelte/AndroidProducts.mk || true
-          lunch twrp_a2corelte-eng
-
+          TARGET=$(grep -E "COMMON_LUNCH_CHOICES|add_lunch_combo" device/samsung/a2corelte/*.mk device/samsung/a2corelte/*.sh 2>/dev/null | grep -oE "[a-z]+_a2corelte-[a-z]+" | head -n 1)
+          echo "Detected lunch target: ${TARGET:-twrp_a2corelte-userdebug}"
+          lunch "${TARGET:-twrp_a2corelte-userdebug}" || lunch twrp_a2corelte-eng || lunch omni_a2corelte-eng
+          set -e
           set -o pipefail
-          mka recoveryimage -j$(nproc --all) 2>&1 | tee "$HOME/build.log"
-
-      - name: Ipakita ang mga error kung pumalpak
-        if: failure()
-        run: |
-          echo "=== Huling 200 linya ng build log ==="
-          tail -n 200 "$HOME/build.log" || true
-          echo "=== Mga linyang may error ==="
-          grep -aE "error:|FAILED:|ninja: build stopped|Killed|No space left|exceeds|invalid ramdisk|die" "$HOME/build.log" | tail -n 60 || true
-          echo "=== Disk ==="
-          df -h / || true
-          echo "=== Laman ng out dir ==="
-          ls -la "$HOME/fox/out/target/product/a2corelte" 2>/dev/null || true
-
-      - name: I-upload ang build log (artifact)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-${{ github.run_number }}
-          path: /home/runner/build.log
-          if-no-files-found: ignore
+          mka recoveryimage -j$(nproc --all) 2>&1 | tee build.log || {
+            echo "=== LAST 50 LINES OF BUILD LOG ==="
+            tail -n 50 build.log
+            exit 1
+          }
 
       - name: Gumawa ng Odin tar at ihanda ang output
         run: |
