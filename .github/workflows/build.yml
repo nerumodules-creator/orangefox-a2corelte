@@ -51,6 +51,7 @@ jobs:
 
       - name: I-compile ang OrangeFox Recovery
         run: |
+          set +e
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=a2corelte
           export LC_ALL="C"
@@ -58,7 +59,8 @@ jobs:
           source build/envsetup.sh
           TARGET=$(grep -E "COMMON_LUNCH_CHOICES|add_lunch_combo" device/samsung/a2corelte/*.mk device/samsung/a2corelte/*.sh 2>/dev/null | grep -oE "[a-z]+_a2corelte-[a-z]+" | head -n 1)
           echo "Detected lunch target: ${TARGET:-twrp_a2corelte-userdebug}"
-          lunch "${TARGET:-twrp_a2corelte-userdebug}"
+          lunch "${TARGET:-twrp_a2corelte-userdebug}" || lunch twrp_a2corelte-eng || lunch omni_a2corelte-eng
+          set -e
           mka recoveryimage -j$(nproc --all)
 
       - name: Gumawa ng Odin tar at ihanda ang output
