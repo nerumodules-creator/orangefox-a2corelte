@@ -55,6 +55,12 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=a2corelte
           export LC_ALL="C"
+
+          # Paliitin ang ramdisk para magkasya sa 14 MiB sboot limit
+          export OF_USE_LZMA_COMPRESSION=1
+          export FOX_DELETE_AROMAFM=1
+          export FOX_DRASTIC_SIZE_REDUCTION=1
+
           cd ~/fox
           source build/envsetup.sh
           TARGET=$(grep -E "COMMON_LUNCH_CHOICES|add_lunch_combo" device/samsung/a2corelte/*.mk device/samsung/a2corelte/*.sh 2>/dev/null | grep -oE "[a-z]+_a2corelte-[a-z]+" | head -n 1)
