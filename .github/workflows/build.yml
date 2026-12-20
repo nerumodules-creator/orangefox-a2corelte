@@ -67,43 +67,29 @@ jobs:
           OF_SKIP_MULTIUSER_FOLDERS_BACKUP := 1
           EOF
 
-          # I-patch ang mkbootimg-dt para awtomatikong paliitin ang ramdisk-recovery.img kung lumagpas sa 14 MiB
+          # I-patch ang ramdisk.mk ng AOSP/OrangeFox para bawasan ang extra languages/fonts BAGO i-compress ng build system
           python3 - << 'PY'
-          path = "device/samsung/a2corelte/tools/mkbootimg-dt"
+          path = "build/make/core/Makefile"
           with open(path, "r") as f:
-              content = f.read()
+              text = f.read()
 
-          inject = """
-          # Auto-shrink ramdisk to stay strictly under 14 MiB (14680064 bytes) sboot cap
-          for i in "$@"; do
-            if [ -f "$i" ] && [[ "$i" == *"ramdisk"* ]]; then
-              RSIZE=$(stat -c %s "$i")
-              if [ "$RSIZE" -gt 14200000 ]; then
-                echo "[auto-shrink] Ramdisk is $RSIZE bytes (>14.2MB), repacking after stripping extra languages/fonts/bins..."
-                TMPD=$(mktemp -d)
-                cd "$TMPD"
-                lzma -dc "$i" | cpio -idmu 2>/dev/null || gzip -dc "$i" | cpio -idmu 2>/dev/null
-                find . -path "*/twres/languages/*.xml" ! -name "en.xml" -delete 2>/dev/null || true
-                find . -path "*/twres/fonts/*.ttf" ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true
-                rm -rf ./sbin/nano ./system/bin/nano ./sbin/bash ./system/bin/bash ./sbin/curl ./system/bin/curl ./sbin/aapt ./system/bin/aapt ./FFiles/nano ./FFiles/AromaFM 2>/dev/null || true
-                find . | cpio -o -H newc 2>/dev/null | lzma -9 > "$i"
-                cd - >/dev/null
-                rm -rf "$TMPD"
-                echo "[auto-shrink] New ramdisk size: $(stat -c %s "$i") bytes"
-              fi
-            fi
-          done
+          target = "$(MKBOOTFS)"
+          hook = """\t@echo "[auto-shrink] Trimming extra languages/fonts from recovery root before packing..."
+          \t@find $(TARGET_RECOVERY_ROOT_OUT)/twres/languages -type f ! -name "en.xml" -delete 2>/dev/null || true
+          \t@find $(TARGET_RECOVERY_ROOT_OUT)/twres/fonts -type f ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true
+          \t@rm -rf $(TARGET_RECOVERY_ROOT_OUT)/FFiles/AromaFM $(TARGET_RECOVERY_ROOT_OUT)/FFiles/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/nano $(TARGET_RECOVERY_ROOT_OUT)/system/bin/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/bash $(TARGET_RECOVERY_ROOT_OUT)/system/bin/bash 2>/dev/null || true
           """
 
-          lines = content.splitlines()
-          if lines and lines[0].startswith("#!"):
-              lines.insert(1, inject)
-          else:
-              lines.insert(0, inject)
-
-          with open(path, "w") as f:
-              f.write("\n".join(lines) + "\n")
-          print("Successfully patched mkbootimg-dt!")
+          if "$(INSTALLED_RECOVERYIMAGE_TARGET)" in text:
+              idx = text.find("$(INSTALLED_RECOVERYIMAGE_TARGET):")
+              if idx != -1:
+                  mkfs_idx = text.find(target, idx)
+                  if mkfs_idx != -1:
+                      line_start = text.rfind("\n", 0, mkfs_idx) + 1
+                      text = text[:line_start] + hook + text[line_start:]
+                      with open(path, "w") as f:
+                          f.write(text)
+                      print("Successfully hooked build/make/core/Makefile before MKBOOTFS!")
           PY
 
       - name: I-compile ang OrangeFox Recovery
