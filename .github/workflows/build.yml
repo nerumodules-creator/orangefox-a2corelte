@@ -49,36 +49,62 @@ jobs:
           git clone --depth=1 "https://${D3}/android_device_samsung_a2corelte.git" -b fox_12.1 device/samsung/a2corelte
           git clone --depth=1 "https://${D3}/android_kernel_samsung_exynos7870.git" -b twrp-12.1 kernel/samsung/exynos7870
 
-          # Alisin ang duplicate standalone binaries at extra locales para bumaba nang ~2 MB pa ang ramdisk
+          # Alisin ang mga FOX_USE_* flags sa device tree para hindi mag-enable ng extra CLI binaries
+          sed -i '/FOX_USE_BASH_SHELL/d;/FOX_USE_NANO_EDITOR/d;/FOX_USE_TAR_BINARY/d;/FOX_USE_SED_BINARY/d;/FOX_USE_XZ_UTILS/d;/FOX_USE_GREP_BINARY/d;/FOX_USE_LZ4_BINARY/d;/FOX_USE_ZSTD_BINARY/d' device/samsung/a2corelte/*.mk 2>/dev/null || true
+
           cat << 'EOF' >> device/samsung/a2corelte/BoardConfig.mk
 
-          # Aggressive ramdisk reduction for Samsung 14 MiB sboot limit (14,680,064 bytes)
+          # Force LZMA & drastic reduction
           OF_USE_LZMA_COMPRESSION := true
           BOARD_RAMDISK_USE_LZMA := true
           FOX_DRASTIC_SIZE_REDUCTION := 1
           FOX_DELETE_AROMAFM := 1
           FOX_DELETE_INITD_ADDON := 1
           FOX_DELETE_MAGISK_ADDON := 1
-          FOX_USE_BASH_SHELL := 0
-          FOX_USE_NANO_EDITOR := 0
-          FOX_USE_TAR_BINARY := 0
-          FOX_USE_SED_BINARY := 0
-          FOX_USE_XZ_UTILS := 0
-          FOX_USE_GREP_BINARY := 0
-          FOX_USE_LZ4_BINARY := 0
-          FOX_USE_ZSTD_BINARY := 0
           OF_NO_ADDITIONAL_MIUI_PROPS_CHECK := 1
           OF_DONT_PATCH_ENCRYPTED_DEVICE := 1
           OF_NO_TREBLE_COMPATIBILITY_CHECK := 1
           OF_SKIP_MULTIUSER_FOLDERS_BACKUP := 1
           EOF
 
-          # Magdagdag ng extra cleanup sa OrangeFox ramdisk reducer kung umiiral ito para itira lang ang English language files
-          REDUCER=$(find vendor/recovery bootable/recovery -name "*reduce*ramdisk*" 2>/dev/null | head -n 1)
-          if [ -n "$REDUCER" ]; then
-            echo "Patching $REDUCER to strip non-English XMLs..."
-            sed -i '/exit 0/i find "$TARGET_RECOVERY_ROOT_OUT/twres/languages" -type f ! -name "en.xml" -delete 2>/dev/null || true' "$REDUCER"
-          fi
+          # I-patch ang mkbootimg-dt para awtomatikong paliitin ang ramdisk-recovery.img kung lumagpas sa 14 MiB
+          python3 - << 'PY'
+          path = "device/samsung/a2corelte/tools/mkbootimg-dt"
+          with open(path, "r") as f:
+              content = f.read()
+
+          inject = """
+          # Auto-shrink ramdisk to stay strictly under 14 MiB (14680064 bytes) sboot cap
+          for i in "$@"; do
+            if [ -f "$i" ] && [[ "$i" == *"ramdisk"* ]]; then
+              RSIZE=$(stat -c %s "$i")
+              if [ "$RSIZE" -gt 14200000 ]; then
+                echo "[auto-shrink] Ramdisk is $RSIZE bytes (>14.2MB), repacking after stripping extra languages/fonts/bins..."
+                TMPD=$(mktemp -d)
+                cd "$TMPD"
+                lzma -dc "$i" | cpio -idmu 2>/dev/null || gzip -dc "$i" | cpio -idmu 2>/dev/null
+                find . -path "*/twres/languages/*.xml" ! -name "en.xml" -delete 2>/dev/null || true
+                find . -path "*/twres/fonts/*.ttf" ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true
+                rm -rf ./sbin/nano ./system/bin/nano ./sbin/bash ./system/bin/bash ./sbin/curl ./system/bin/curl ./sbin/aapt ./system/bin/aapt ./FFiles/nano ./FFiles/AromaFM 2>/dev/null || true
+                find . | cpio -o -H newc 2>/dev/null | lzma -9 > "$i"
+                cd - >/dev/null
+                rm -rf "$TMPD"
+                echo "[auto-shrink] New ramdisk size: $(stat -c %s "$i") bytes"
+              fi
+            fi
+          done
+          """
+
+          lines = content.splitlines()
+          if lines and lines[0].startswith("#!"):
+              lines.insert(1, inject)
+          else:
+              lines.insert(0, inject)
+
+          with open(path, "w") as f:
+              f.write("\n".join(lines) + "\n")
+          print("Successfully patched mkbootimg-dt!")
+          PY
 
       - name: I-compile ang OrangeFox Recovery
         run: |
@@ -91,14 +117,6 @@ jobs:
           export FOX_DELETE_AROMAFM=1
           export FOX_DELETE_INITD_ADDON=1
           export FOX_DELETE_MAGISK_ADDON=1
-          export FOX_USE_BASH_SHELL=0
-          export FOX_USE_NANO_EDITOR=0
-          export FOX_USE_TAR_BINARY=0
-          export FOX_USE_SED_BINARY=0
-          export FOX_USE_XZ_UTILS=0
-          export FOX_USE_GREP_BINARY=0
-          export FOX_USE_LZ4_BINARY=0
-          export FOX_USE_ZSTD_BINARY=0
 
           cd ~/fox
           source build/envsetup.sh
