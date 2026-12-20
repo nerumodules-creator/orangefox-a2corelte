@@ -49,17 +49,30 @@ jobs:
           git clone --depth=1 "https://${D3}/android_device_samsung_a2corelte.git" -b fox_12.1 device/samsung/a2corelte
           git clone --depth=1 "https://${D3}/android_kernel_samsung_exynos7870.git" -b twrp-12.1 kernel/samsung/exynos7870
 
+          # Direktang isulat ang OrangeFox size-reduction flags sa device tree para sigurado ang 14 MiB sboot limit
+          cat << 'EOF' >> device/samsung/a2corelte/BoardConfig.mk
+
+          # Force ramdisk size reduction for Samsung 14 MiB sboot limit
+          OF_USE_LZMA_COMPRESSION := true
+          BOARD_RAMDISK_USE_LZMA := true
+          FOX_DRASTIC_SIZE_REDUCTION := 1
+          FOX_DELETE_AROMAFM := 1
+          FOX_DELETE_INITD_ADDON := 1
+          OF_NO_ADDITIONAL_MIUI_PROPS_CHECK := 1
+          OF_DONT_PATCH_ENCRYPTED_DEVICE := 1
+          OF_NO_TREBLE_COMPATIBILITY_CHECK := 1
+          EOF
+
       - name: I-compile ang OrangeFox Recovery
         run: |
           set +e
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=a2corelte
           export LC_ALL="C"
-
-          # Paliitin ang ramdisk para magkasya sa 14 MiB sboot limit
           export OF_USE_LZMA_COMPRESSION=1
-          export FOX_DELETE_AROMAFM=1
           export FOX_DRASTIC_SIZE_REDUCTION=1
+          export FOX_DELETE_AROMAFM=1
+          export FOX_DELETE_INITD_ADDON=1
 
           cd ~/fox
           source build/envsetup.sh
@@ -67,7 +80,12 @@ jobs:
           echo "Detected lunch target: ${TARGET:-twrp_a2corelte-userdebug}"
           lunch "${TARGET:-twrp_a2corelte-userdebug}" || lunch twrp_a2corelte-eng || lunch omni_a2corelte-eng
           set -e
-          mka recoveryimage -j$(nproc --all)
+          set -o pipefail
+          mka recoveryimage -j$(nproc --all) 2>&1 | tee build.log || {
+            echo "=== LAST 50 LINES OF BUILD LOG ==="
+            tail -n 50 build.log
+            exit 1
+          }
 
       - name: Gumawa ng Odin tar at ihanda ang output
         run: |
