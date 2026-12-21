@@ -20,7 +20,7 @@ jobs:
       - name: I-install ang build packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 cpio aria2
+          sudo apt-get install -y bc bison build-essential ccache curl flex g++-multilib gcc-multilib git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python-is-python3 cpio aria2 xz-utils
 
       - name: I-setup ang git at repo tool
         run: |
@@ -49,12 +49,10 @@ jobs:
           git clone --depth=1 "https://${D3}/android_device_samsung_a2corelte.git" -b fox_12.1 device/samsung/a2corelte
           git clone --depth=1 "https://${D3}/android_kernel_samsung_exynos7870.git" -b twrp-12.1 kernel/samsung/exynos7870
 
-          # Alisin ang mga FOX_USE_* flags sa device tree para hindi mag-enable ng extra CLI binaries
           sed -i '/FOX_USE_BASH_SHELL/d;/FOX_USE_NANO_EDITOR/d;/FOX_USE_TAR_BINARY/d;/FOX_USE_SED_BINARY/d;/FOX_USE_XZ_UTILS/d;/FOX_USE_GREP_BINARY/d;/FOX_USE_LZ4_BINARY/d;/FOX_USE_ZSTD_BINARY/d' device/samsung/a2corelte/*.mk 2>/dev/null || true
 
           cat << 'EOF' >> device/samsung/a2corelte/BoardConfig.mk
 
-          # Force LZMA & drastic reduction
           OF_USE_LZMA_COMPRESSION := true
           BOARD_RAMDISK_USE_LZMA := true
           FOX_DRASTIC_SIZE_REDUCTION := 1
@@ -67,29 +65,68 @@ jobs:
           OF_SKIP_MULTIUSER_FOLDERS_BACKUP := 1
           EOF
 
-          # I-patch ang ramdisk.mk ng AOSP/OrangeFox para bawasan ang extra languages/fonts BAGO i-compress ng build system
+          # LAYER 1: I-patch mismo ang OrangeFox.mk / ramdisk.mk kung saan lumalabas ang "Going to do some drastic size reductions!"
           python3 - << 'PY'
-          path = "build/make/core/Makefile"
-          with open(path, "r") as f:
-              text = f.read()
+          import glob
 
-          target = "$(MKBOOTFS)"
-          hook = """\t@echo "[auto-shrink] Trimming extra languages/fonts from recovery root before packing..."
-          \t@find $(TARGET_RECOVERY_ROOT_OUT)/twres/languages -type f ! -name "en.xml" -delete 2>/dev/null || true
-          \t@find $(TARGET_RECOVERY_ROOT_OUT)/twres/fonts -type f ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true
-          \t@rm -rf $(TARGET_RECOVERY_ROOT_OUT)/FFiles/AromaFM $(TARGET_RECOVERY_ROOT_OUT)/FFiles/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/nano $(TARGET_RECOVERY_ROOT_OUT)/system/bin/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/bash $(TARGET_RECOVERY_ROOT_OUT)/system/bin/bash 2>/dev/null || true
+          for path in glob.glob("bootable/recovery/**/*.mk", recursive=True) + glob.glob("vendor/recovery/**/*.mk", recursive=True) + glob.glob("build/**/*.mk", recursive=True):
+              try:
+                  with open(path, "r") as f:
+                      text = f.read()
+              except Exception:
+                  continue
+              if "Going to do some drastic size reductions" in text:
+                  print("Patching drastic size reduction block in:", path)
+                  lines = text.splitlines()
+                  new_lines = []
+                  for line in lines:
+                      new_lines.append(line)
+                      if "Going to do some drastic size reductions" in line:
+                          indent = line[:len(line) - len(line.lstrip())]
+                          new_lines.append(f'{indent}@echo "[auto-shrink-mk] Stripping non-English XMLs, extra fonts & binaries from $(TARGET_RECOVERY_ROOT_OUT)..."')
+                          new_lines.append(f'{indent}@find $(TARGET_RECOVERY_ROOT_OUT)/twres/languages -type f ! -name "en.xml" -delete 2>/dev/null || true')
+                          new_lines.append(f'{indent}@find $(TARGET_RECOVERY_ROOT_OUT)/twres/fonts -type f ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true')
+                          new_lines.append(f'{indent}@rm -rf $(TARGET_RECOVERY_ROOT_OUT)/FFiles/AromaFM $(TARGET_RECOVERY_ROOT_OUT)/FFiles/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/nano $(TARGET_RECOVERY_ROOT_OUT)/system/bin/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/bash $(TARGET_RECOVERY_ROOT_OUT)/system/bin/bash $(TARGET_RECOVERY_ROOT_OUT)/sbin/curl $(TARGET_RECOVERY_ROOT_OUT)/system/bin/curl 2>/dev/null || true')
+                  with open(path, "w") as f:
+                      f.write("\n".join(new_lines) + "\n")
+          PY
+
+          # LAYER 2: Backup auto-shrink sa mkbootimg-dt gamit ang allowed 'xz --format=lzma' (hindi bawal na 'lzma')
+          python3 - << 'PY'
+          path = "device/samsung/a2corelte/tools/mkbootimg-dt"
+          with open(path, "r") as f:
+              content = f.read()
+
+          inject = """
+          for i in "$@"; do
+            if [ -f "$i" ] && [[ "$i" == *"ramdisk"* ]]; then
+              RSIZE=$(stat -c %s "$i")
+              if [ "$RSIZE" -gt 14200000 ]; then
+                echo "[auto-shrink-dt] Ramdisk is $RSIZE bytes (>14.2MB), repacking with xz --format=lzma..."
+                TMPD=$(mktemp -d)
+                cd "$TMPD"
+                xz -dc "$i" | cpio -idmu 2>/dev/null || gzip -dc "$i" | cpio -idmu 2>/dev/null
+                find . -path "*/twres/languages/*.xml" ! -name "en.xml" -delete 2>/dev/null || true
+                find . -path "*/twres/fonts/*.ttf" ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true
+                rm -rf ./sbin/nano ./system/bin/nano ./sbin/bash ./system/bin/bash ./sbin/curl ./system/bin/curl ./sbin/aapt ./system/bin/aapt ./FFiles/nano ./FFiles/AromaFM 2>/dev/null || true
+                find . | cpio -o -H newc 2>/dev/null | xz --format=lzma -9 > "$i"
+                cd - >/dev/null
+                rm -rf "$TMPD"
+                echo "[auto-shrink-dt] New ramdisk size: $(stat -c %s "$i") bytes"
+              fi
+            fi
+          done
           """
 
-          if "$(INSTALLED_RECOVERYIMAGE_TARGET)" in text:
-              idx = text.find("$(INSTALLED_RECOVERYIMAGE_TARGET):")
-              if idx != -1:
-                  mkfs_idx = text.find(target, idx)
-                  if mkfs_idx != -1:
-                      line_start = text.rfind("\n", 0, mkfs_idx) + 1
-                      text = text[:line_start] + hook + text[line_start:]
-                      with open(path, "w") as f:
-                          f.write(text)
-                      print("Successfully hooked build/make/core/Makefile before MKBOOTFS!")
+          lines = content.splitlines()
+          if lines and lines[0].startswith("#!"):
+              lines.insert(1, inject)
+          else:
+              lines.insert(0, inject)
+
+          with open(path, "w") as f:
+              f.write("\n".join(lines) + "\n")
+          print("Successfully patched mkbootimg-dt with xz --format=lzma!")
           PY
 
       - name: I-compile ang OrangeFox Recovery
