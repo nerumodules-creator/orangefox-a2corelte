@@ -11,10 +11,14 @@ jobs:
       contents: write
 
     steps:
-      - name: Linisin ang disk space
+      - name: Linisin ang disk space at magdagdag ng swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
           df -h
 
       - name: I-install ang build packages
@@ -48,6 +52,9 @@ jobs:
           git clone --depth=1 "https://${D3}/android_device_samsung_a2corelte.git" -b fox_12.1 device/samsung/a2corelte
           git clone --depth=1 "https://${D3}/android_kernel_samsung_exynos7870.git" -b twrp-12.1 kernel/samsung/exynos7870
 
+          # Alisin ang -Werror sa Exynos 7870 kernel para hindi mag-fail sa bagong Clang ng PBRP
+          sed -i 's/-Werror\b/-Wno-error/g' kernel/samsung/exynos7870/Makefile
+
           # Alisin ang OrangeFox-specific variables na pwedeng mag-conflict sa PBRP
           sed -i '/FOX_/d;/OF_/d' device/samsung/a2corelte/*.mk 2>/dev/null || true
 
@@ -62,12 +69,12 @@ jobs:
             sed -i 's/fox_a2corelte/twrp_a2corelte/g' device/samsung/a2corelte/AndroidProducts.mk
           fi
 
-          # Siguraduhing naka-LZMA compression at PBRP flags sa BoardConfig.mk
           cat << 'EOF' >> device/samsung/a2corelte/BoardConfig.mk
 
           # PitchBlack Recovery settings & Samsung 14 MiB sboot LZMA compression
           BOARD_RAMDISK_USE_LZMA := true
-          PB_TORCH_PATH := /sys/class/camera/flash/rear_flash
+          BOARD_KERNEL_IMAGE_NAME := Image
+          TARGET_KERNEL_CLANG_COMPILE := false
           EOF
 
       - name: I-compile ang PitchBlack Recovery
@@ -80,9 +87,9 @@ jobs:
           lunch twrp_a2corelte-eng || lunch twrp_a2corelte-userdebug || lunch omni_a2corelte-eng
           set -e
           set -o pipefail
-          mka pbrp -j$(nproc --all) 2>&1 | tee build.log || mka recoveryimage -j$(nproc --all) 2>&1 | tee -a build.log || {
-            echo "=== LAST 50 LINES OF BUILD LOG ==="
-            tail -n 50 build.log
+          mka recoveryimage -j$(nproc --all) 2>&1 | tee build.log || {
+            echo "=== LAST 60 LINES OF BUILD LOG ==="
+            tail -n 60 build.log
             exit 1
           }
 
@@ -96,7 +103,6 @@ jobs:
           cp "$IMG" "$HOME/out/recovery.img"
           cp "$IMG" "$HOME/out/PBRP-a2corelte.img"
 
-          # Kopyahin din kung may nabuong flashable PBRP zip
           ZIP=$(find "$OUT_DIR" -maxdepth 1 -name "PBRP-*.zip" | head -n 1)
           if [ -n "$ZIP" ]; then
             cp "$ZIP" "$HOME/out/"
