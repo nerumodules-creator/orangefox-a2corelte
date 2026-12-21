@@ -1,4 +1,4 @@
-name: Build OrangeFox (a2corelte)
+name: Build PitchBlack Recovery (a2corelte)
 
 on:
   workflow_dispatch:
@@ -33,122 +33,54 @@ jobs:
           chmod a+x ~/bin/repo
           echo "$HOME/bin" >> $GITHUB_PATH
 
-      - name: I-sync ang OrangeFox R11.1 (12.1)
+      - name: I-sync ang PitchBlack Recovery (android-12.1)
         run: |
-          mkdir -p ~/OrangeFox_sync ~/fox
-          cd ~/OrangeFox_sync
-          D2=$(echo "Z2l0bGFiLmNvbQ==" | base64 -d)
-          git clone "https://${D2}/OrangeFox/sync.git"
-          cd sync
-          ./orangefox_sync.sh --branch 12.1 --path ~/fox
+          mkdir -p ~/pbrp
+          cd ~/pbrp
+          D2=$(echo "Z2l0aHViLmNvbS9QaXRjaEJsYWNrUmVjb3ZlcnlQcm9qZWN0L21hbmlmZXN0X3BiLmdpdA==" | base64 -d)
+          repo init --depth=1 -u "https://${D2}" -b android-12.1
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags
 
-      - name: I-clone ang Device Tree at Kernel (a2corelte)
+      - name: I-clone at i-setup ang Device Tree at Kernel (a2corelte)
         run: |
-          cd ~/fox
+          cd ~/pbrp
           D3=$(echo "Z2l0aHViLmNvbS9FeHlub3M3ODcwLVJldml2ZWQtQmV0YQ==" | base64 -d)
           git clone --depth=1 "https://${D3}/android_device_samsung_a2corelte.git" -b fox_12.1 device/samsung/a2corelte
           git clone --depth=1 "https://${D3}/android_kernel_samsung_exynos7870.git" -b twrp-12.1 kernel/samsung/exynos7870
 
-          sed -i '/FOX_USE_BASH_SHELL/d;/FOX_USE_NANO_EDITOR/d;/FOX_USE_TAR_BINARY/d;/FOX_USE_SED_BINARY/d;/FOX_USE_XZ_UTILS/d;/FOX_USE_GREP_BINARY/d;/FOX_USE_LZ4_BINARY/d;/FOX_USE_ZSTD_BINARY/d' device/samsung/a2corelte/*.mk 2>/dev/null || true
+          # Alisin ang OrangeFox-specific variables na pwedeng mag-conflict sa PBRP
+          sed -i '/FOX_/d;/OF_/d' device/samsung/a2corelte/*.mk 2>/dev/null || true
 
+          # I-convert ang fox_a2corelte.mk -> twrp_a2corelte.mk para sa PBRP
+          if [ -f device/samsung/a2corelte/fox_a2corelte.mk ] && [ ! -f device/samsung/a2corelte/twrp_a2corelte.mk ]; then
+            cp device/samsung/a2corelte/fox_a2corelte.mk device/samsung/a2corelte/twrp_a2corelte.mk
+            sed -i 's/fox_a2corelte/twrp_a2corelte/g' device/samsung/a2corelte/twrp_a2corelte.mk
+            sed -i 's|vendor/recovery/config|vendor/twrp/config|g' device/samsung/a2corelte/twrp_a2corelte.mk
+          fi
+
+          if [ -f device/samsung/a2corelte/AndroidProducts.mk ]; then
+            sed -i 's/fox_a2corelte/twrp_a2corelte/g' device/samsung/a2corelte/AndroidProducts.mk
+          fi
+
+          # Siguraduhing naka-LZMA compression at PBRP flags sa BoardConfig.mk
           cat << 'EOF' >> device/samsung/a2corelte/BoardConfig.mk
 
-          OF_USE_LZMA_COMPRESSION := true
+          # PitchBlack Recovery settings & Samsung 14 MiB sboot LZMA compression
           BOARD_RAMDISK_USE_LZMA := true
-          FOX_DRASTIC_SIZE_REDUCTION := 1
-          FOX_DELETE_AROMAFM := 1
-          FOX_DELETE_INITD_ADDON := 1
-          FOX_DELETE_MAGISK_ADDON := 1
-          OF_NO_ADDITIONAL_MIUI_PROPS_CHECK := 1
-          OF_DONT_PATCH_ENCRYPTED_DEVICE := 1
-          OF_NO_TREBLE_COMPATIBILITY_CHECK := 1
-          OF_SKIP_MULTIUSER_FOLDERS_BACKUP := 1
+          PB_TORCH_PATH := /sys/class/camera/flash/rear_flash
           EOF
 
-          # LAYER 1: I-patch mismo ang OrangeFox.mk / ramdisk.mk kung saan lumalabas ang "Going to do some drastic size reductions!"
-          python3 - << 'PY'
-          import glob
-
-          for path in glob.glob("bootable/recovery/**/*.mk", recursive=True) + glob.glob("vendor/recovery/**/*.mk", recursive=True) + glob.glob("build/**/*.mk", recursive=True):
-              try:
-                  with open(path, "r") as f:
-                      text = f.read()
-              except Exception:
-                  continue
-              if "Going to do some drastic size reductions" in text:
-                  print("Patching drastic size reduction block in:", path)
-                  lines = text.splitlines()
-                  new_lines = []
-                  for line in lines:
-                      new_lines.append(line)
-                      if "Going to do some drastic size reductions" in line:
-                          indent = line[:len(line) - len(line.lstrip())]
-                          new_lines.append(f'{indent}@echo "[auto-shrink-mk] Stripping non-English XMLs, extra fonts & binaries from $(TARGET_RECOVERY_ROOT_OUT)..."')
-                          new_lines.append(f'{indent}@find $(TARGET_RECOVERY_ROOT_OUT)/twres/languages -type f ! -name "en.xml" -delete 2>/dev/null || true')
-                          new_lines.append(f'{indent}@find $(TARGET_RECOVERY_ROOT_OUT)/twres/fonts -type f ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true')
-                          new_lines.append(f'{indent}@rm -rf $(TARGET_RECOVERY_ROOT_OUT)/FFiles/AromaFM $(TARGET_RECOVERY_ROOT_OUT)/FFiles/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/nano $(TARGET_RECOVERY_ROOT_OUT)/system/bin/nano $(TARGET_RECOVERY_ROOT_OUT)/sbin/bash $(TARGET_RECOVERY_ROOT_OUT)/system/bin/bash $(TARGET_RECOVERY_ROOT_OUT)/sbin/curl $(TARGET_RECOVERY_ROOT_OUT)/system/bin/curl 2>/dev/null || true')
-                  with open(path, "w") as f:
-                      f.write("\n".join(new_lines) + "\n")
-          PY
-
-          # LAYER 2: Backup auto-shrink sa mkbootimg-dt gamit ang allowed 'xz --format=lzma' (hindi bawal na 'lzma')
-          python3 - << 'PY'
-          path = "device/samsung/a2corelte/tools/mkbootimg-dt"
-          with open(path, "r") as f:
-              content = f.read()
-
-          inject = """
-          for i in "$@"; do
-            if [ -f "$i" ] && [[ "$i" == *"ramdisk"* ]]; then
-              RSIZE=$(stat -c %s "$i")
-              if [ "$RSIZE" -gt 14200000 ]; then
-                echo "[auto-shrink-dt] Ramdisk is $RSIZE bytes (>14.2MB), repacking with xz --format=lzma..."
-                TMPD=$(mktemp -d)
-                cd "$TMPD"
-                xz -dc "$i" | cpio -idmu 2>/dev/null || gzip -dc "$i" | cpio -idmu 2>/dev/null
-                find . -path "*/twres/languages/*.xml" ! -name "en.xml" -delete 2>/dev/null || true
-                find . -path "*/twres/fonts/*.ttf" ! -iname "*roboto*" ! -iname "*droid*" ! -iname "*ofr*" -delete 2>/dev/null || true
-                rm -rf ./sbin/nano ./system/bin/nano ./sbin/bash ./system/bin/bash ./sbin/curl ./system/bin/curl ./sbin/aapt ./system/bin/aapt ./FFiles/nano ./FFiles/AromaFM 2>/dev/null || true
-                find . | cpio -o -H newc 2>/dev/null | xz --format=lzma -9 > "$i"
-                cd - >/dev/null
-                rm -rf "$TMPD"
-                echo "[auto-shrink-dt] New ramdisk size: $(stat -c %s "$i") bytes"
-              fi
-            fi
-          done
-          """
-
-          lines = content.splitlines()
-          if lines and lines[0].startswith("#!"):
-              lines.insert(1, inject)
-          else:
-              lines.insert(0, inject)
-
-          with open(path, "w") as f:
-              f.write("\n".join(lines) + "\n")
-          print("Successfully patched mkbootimg-dt with xz --format=lzma!")
-          PY
-
-      - name: I-compile ang OrangeFox Recovery
+      - name: I-compile ang PitchBlack Recovery
         run: |
           set +e
           export ALLOW_MISSING_DEPENDENCIES=true
-          export FOX_BUILD_DEVICE=a2corelte
           export LC_ALL="C"
-          export OF_USE_LZMA_COMPRESSION=1
-          export FOX_DRASTIC_SIZE_REDUCTION=1
-          export FOX_DELETE_AROMAFM=1
-          export FOX_DELETE_INITD_ADDON=1
-          export FOX_DELETE_MAGISK_ADDON=1
-
-          cd ~/fox
+          cd ~/pbrp
           source build/envsetup.sh
-          TARGET=$(grep -E "COMMON_LUNCH_CHOICES|add_lunch_combo" device/samsung/a2corelte/*.mk device/samsung/a2corelte/*.sh 2>/dev/null | grep -oE "[a-z]+_a2corelte-[a-z]+" | head -n 1)
-          echo "Detected lunch target: ${TARGET:-twrp_a2corelte-userdebug}"
-          lunch "${TARGET:-twrp_a2corelte-userdebug}" || lunch twrp_a2corelte-eng || lunch omni_a2corelte-eng
+          lunch twrp_a2corelte-eng || lunch twrp_a2corelte-userdebug || lunch omni_a2corelte-eng
           set -e
           set -o pipefail
-          mka recoveryimage -j$(nproc --all) 2>&1 | tee build.log || {
+          mka pbrp -j$(nproc --all) 2>&1 | tee build.log || mka recoveryimage -j$(nproc --all) 2>&1 | tee -a build.log || {
             echo "=== LAST 50 LINES OF BUILD LOG ==="
             tail -n 50 build.log
             exit 1
@@ -156,28 +88,39 @@ jobs:
 
       - name: Gumawa ng Odin tar at ihanda ang output
         run: |
-          IMG=$(find "$HOME/fox/out/target/product/a2corelte" -maxdepth 1 -name "recovery.img" | head -n 1)
+          OUT_DIR="$HOME/pbrp/out/target/product/a2corelte"
+          IMG=$(find "$OUT_DIR" -maxdepth 1 -name "recovery.img" | head -n 1)
           test -f "$IMG" || { echo "HINDI NAHANAP ANG recovery.img"; exit 1; }
+
           mkdir -p "$HOME/out"
           cp "$IMG" "$HOME/out/recovery.img"
-          cp "$IMG" "$HOME/out/OrangeFox-a2corelte.img"
+          cp "$IMG" "$HOME/out/PBRP-a2corelte.img"
+
+          # Kopyahin din kung may nabuong flashable PBRP zip
+          ZIP=$(find "$OUT_DIR" -maxdepth 1 -name "PBRP-*.zip" | head -n 1)
+          if [ -n "$ZIP" ]; then
+            cp "$ZIP" "$HOME/out/"
+          fi
+
           cd "$HOME/out"
-          tar -cvf OrangeFox-a2corelte.tar recovery.img
-          cp OrangeFox-a2corelte.tar OrangeFox-a2corelte.tar.md5
-          md5sum -t OrangeFox-a2corelte.tar >> OrangeFox-a2corelte.tar.md5
+          tar -cvf PBRP-a2corelte.tar recovery.img
+          cp PBRP-a2corelte.tar PBRP-a2corelte.tar.md5
+          md5sum -t PBRP-a2corelte.tar >> PBRP-a2corelte.tar.md5
+
           echo "=== VERIPIKASYON: laman ng Odin tar ==="
-          tar -tvf OrangeFox-a2corelte.tar
+          tar -tvf PBRP-a2corelte.tar
           echo "=== Output files ==="
           ls -lah
 
       - name: I-upload sa GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: OrangeFox-a2corelte (Build #${{ github.run_number }})
+          tag_name: pbrp-${{ github.run_number }}
+          name: PitchBlack-a2corelte (Build #${{ github.run_number }})
           files: |
-            /home/runner/out/OrangeFox-a2corelte.img
-            /home/runner/out/OrangeFox-a2corelte.tar
-            /home/runner/out/OrangeFox-a2corelte.tar.md5
+            /home/runner/out/PBRP-a2corelte.img
+            /home/runner/out/PBRP-a2corelte.tar
+            /home/runner/out/PBRP-a2corelte.tar.md5
+            /home/runner/out/PBRP-*.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
